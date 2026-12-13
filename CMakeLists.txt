@@ -39,7 +39,9 @@ add_executable(Walley WIN32
   src/desktop.cpp
   src/gfx.cpp
   src/image_wallpaper.cpp
+  src/gpu.cpp
   src/json.cpp
+  src/log.cpp
   src/scene_wallpaper.cpp
   src/settings.cpp
   src/ui.cpp
@@ -53,7 +55,7 @@ target_include_directories(Walley PRIVATE src "${WEBVIEW2_DIR}/build/native/incl
 target_compile_definitions(Walley PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 
 target_link_libraries(Walley PRIVATE
-  d2d1 windowscodecs mfplat mfuuid ole32 oleaut32 shell32 shlwapi comctl32 dwmapi
+  d3d11 dxgi dcomp d2d1 windowscodecs mfplat mfuuid ole32 oleaut32 shell32 shlwapi comctl32 dwmapi
   wtsapi32 uuid user32 gdi32 advapi32 propsys)
 
 if(MSVC)
@@ -75,4 +77,8 @@ add_custom_command(TARGET Walley POST_BUILD
 
 install(TARGETS Walley RUNTIME DESTINATION .)
 install(FILES "${WEBVIEW2_DIR}/build/native/${WEBVIEW2_ARCH}/WebView2Loader.dll" README.md DESTINATION .)
-install(DIRECTORY samples/ DESTINATION samples)
+install(DIRECTORY wallpapers/ DESTINATION wallpapers)
+
+# Bundled wallpapers are loaded from <exe dir>\wallpapers.
+add_custom_command(TARGET Walley POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/wallpapers" "$<TARGET_FILE_DIR:Walley>/wallpapers")

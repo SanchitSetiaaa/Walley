@@ -16,6 +16,7 @@ Walley is plain C++ and Win32: one ~600 KB executable plus the WebView2 loader D
 | **Web wallpapers** (HTML/JS, Wallpaper Engine "web" projects) | Edge WebView2, which is already installed on Windows 10/11 |
 | **Animated GIFs** | Direct2D, decoded frame by frame so memory stays flat |
 | **Still images** (jpg, png, webp, heic, avif…) | Handed to Windows itself, so they cost nothing while shown |
+| **Fluids** (bundled): Pavel Dobryakov's WebGL fluid simulation | Stir it by moving the mouse over the desktop; splashes to the beat of your music |
 | **Built-in scenes**: particle network, snowfall, rain, starfield, audio visualizer | Direct2D on the GPU, optional background image, react to the mouse |
 | **Audio-reactive wallpapers** | WASAPI loopback, 128-band spectrum (same format as Wallpaper Engine) |
 | **Mouse interaction** | Desktop mouse moves and clicks are forwarded to web wallpapers |
@@ -39,7 +40,9 @@ The scene format is proprietary, and application wallpapers run arbitrary progra
   the normal Windows wallpaper shows until the desktop is visible again.
 - **No timer when nothing animates.** Still images and paused wallpapers cause no wake-ups.
   Scenes and GIFs run on a single high-resolution frame clock with an FPS cap (30 by default).
-- **GPU decoding** for video, and **Direct2D** for scenes and GIFs.
+- **Everything stays on the GPU.** Every wallpaper is presented through DirectComposition:
+  video frames go straight from the hardware decoder into the screen surface, scenes and
+  GIFs are drawn with Direct2D, and web pages use WebView2's composition mode.
 - **Web wallpapers** share one browser instance, which runs in low-memory mode. When a web
   wallpaper pauses it is replaced by a screenshot and the page is suspended, so it uses
   0% CPU. When no web wallpaper remains, the browser processes exit.
@@ -81,7 +84,8 @@ Keep `WebView2Loader.dll` next to `Walley.exe`. It is only needed for web wallpa
 1. Run `Walley.exe`. The window opens on first start; after that Walley lives in the tray.
 2. Use **Add files…**, **Add folder…** (for Wallpaper Engine projects or a folder with
    `index.html`), **Add scene…**, or drag files onto the window.
-3. Pick a display and press **Set on display**, or double-click an item.
+3. Click an item in the library: it is applied to the selected display right away (or use
+   **Set on display** / **Set on all displays**). *Fluids* and *Aurora* come bundled.
 4. Close the window. Walley keeps running in the tray: left-click opens it, right-click shows
    *Pause*, *Next wallpaper*, *Mute* and *Exit*.
 
@@ -120,15 +124,17 @@ window.wallpaperPropertyListener = {
 };
 ```
 
-See `samples/aurora-web` for a complete example.
+See `wallpapers/aurora` and `wallpapers/fluid` for complete examples.
 
 ## Troubleshooting
 
 - **Nothing appears behind the icons.** Keep *Performance → Attach* on *Automatic*. It
-  detects the classic desktop and the Windows 11 24H2+ "raised desktop", where the wallpaper
-  must be a layered window placed under the icons. The status line at the bottom of the window
-  says which layout was found. If it still fails, try *Progman* or *WorkerW*. After an Explorer
-  restart Walley re-attaches by itself.
+  detects the classic desktop and the Windows 11 24H2+ "raised desktop" and draws through
+  DirectComposition, which works with both. The status line at the bottom of the window says
+  which layout was found. After an Explorer restart Walley re-attaches by itself.
+- **Anything else.** Click **Open log** (or *Open log file* in the tray menu). The log at
+  `%LOCALAPPDATA%\Walley\walley.log` records your Windows build, the GPU, the desktop windows
+  found and every wallpaper load or error. Include it when reporting a problem.
 - **A video shows an error.** Its codec is missing. Install the free *HEVC*, *VP9* or *AV1
   Video Extensions* from the Microsoft Store, or use an H.264 mp4. On Windows N editions,
   install the *Media Feature Pack*.
@@ -140,10 +146,13 @@ See `samples/aurora-web` for a complete example.
 ```
 src/app.*              monitors, host windows, pause policy, playlist, tray, commands
 src/desktop.*          attaching behind the desktop icons (classic and 24H2 layouts)
-src/video_wallpaper    Media Foundation Media Engine
+src/gpu.*              shared Direct3D 11 / Direct2D / DirectComposition device, swap-chain surfaces
+src/log.*              diagnostic log
+src/video_wallpaper    Media Foundation Media Engine (frame-server mode)
 src/web_wallpaper      WebView2 + Wallpaper Engine web API shim
 src/scene_wallpaper    Direct2D scenes
-src/image_wallpaper    still images (GDI) and animated GIFs (Direct2D)
+src/image_wallpaper    still images and animated GIFs (Direct2D)
+wallpapers/            bundled wallpapers (Fluids: MIT, (c) Pavel Dobryakov; Aurora)
 src/audio.*            WASAPI loopback + FFT
 src/ui.*               settings / library window
 src/settings.*         settings and library storage, Wallpaper Engine project import

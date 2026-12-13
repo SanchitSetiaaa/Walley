@@ -1,0 +1,31 @@
+{
+  "title": "Fluids",
+  "type": "web",
+  "file": "index.html",
+  "description": "Interactive WebGL fluid simulation by Pavel Dobryakov (MIT). Move the mouse over the desktop to stir it; reacts to music.",
+  "general": {
+    "properties": {
+      "quality":           { "text": "Dye resolution", "type": "combo", "value": 512,
+                             "options": [ { "label": "High", "value": 1024 }, { "label": "Medium", "value": 512 }, { "label": "Low", "value": 256 } ] },
+      "simresolution":     { "text": "Simulation resolution", "type": "combo", "value": 128,
+                             "options": [ { "label": "128", "value": 128 }, { "label": "64", "value": 64 }, { "label": "32", "value": 32 } ] },
+      "densitydiffusion":  { "text": "Density diffusion", "type": "slider", "value": 1, "min": 0, "max": 4, "precision": 2 },
+      "velocitydiffusion": { "text": "Velocity diffusion", "type": "slider", "value": 0.2, "min": 0, "max": 4, "precision": 2 },
+      "pressure":          { "text": "Pressure", "type": "slider", "value": 0.8, "min": 0, "max": 1, "precision": 2 },
+      "vorticity":         { "text": "Vorticity", "type": "slider", "value": 30, "min": 0, "max": 50 },
+      "splatradius":       { "text": "Splat radius", "type": "slider", "value": 0.25, "min": 0.01, "max": 1, "precision": 2 },
+      "shading":           { "text": "Shading", "type": "bool", "value": true },
+      "colorful":          { "text": "Colorful", "type": "bool", "value": true },
+      "bloom":             { "text": "Bloom", "type": "bool", "value": true },
+      "bloomintensity":    { "text": "Bloom intensity", "type": "slider", "value": 0.8, "min": 0.1, "max": 2, "precision": 2 },
+      "sunrays":           { "text": "Sunrays", "type": "bool", "value": true },
+      "sunraysweight":     { "text": "Sunrays weight", "type": "slider", "value": 1, "min": 0.3, "max": 1, "precision": 2 },
+      "backcolor":         { "text": "Background colour", "type": "color", "value": "0 0 0" },
+      "hover":             { "text": "Stir with the mouse", "type": "bool", "value": true },
+      "ambient":           { "text": "Ambient splats", "type": "bool", "value": true },
+      "ambientinterval":   { "text": "Seconds between ambient splats", "type": "slider", "value": 2.5, "min": 0.5, "max": 10, "precision": 1 },
+      "audio":             { "text": "React to audio", "type": "bool", "value": true },
+      "audiosensitivity":  { "text": "Audio sensitivity", "type": "slider", "value": 1, "min": 0.2, "max": 4, "precision": 1 }
+    }
+  }
+}

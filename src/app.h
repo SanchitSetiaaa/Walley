@@ -34,6 +34,7 @@ public:
     void ShowSettings();
     void Quit();
     void HandleCommandLine(const std::wstring& cmdLine, bool fromOtherInstance);
+    void OnDeviceLost();
 
     Settings& settings() { return settings_; }
     Library& library() { return library_; }
@@ -49,6 +50,8 @@ private:
         RECT rect{};                      // screen coordinates
         std::vector<int> monitors;        // indices into monitors_
         HWND hwnd = nullptr;
+        ComPtr<IDCompositionTarget> target;   // DirectComposition target for hwnd
+        ComPtr<IDCompositionVisual> root;     // wallpapers add their visuals here
         std::unique_ptr<Wallpaper> wallpaper;
         int itemId = 0;
         bool native = false;              // still image shown by Windows itself

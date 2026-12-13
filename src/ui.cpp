@@ -1,6 +1,7 @@
 #include "ui.h"
 
 #include "app.h"
+#include "log.h"
 
 #include <commctrl.h>
 #include <shellapi.h>
@@ -47,6 +48,7 @@ enum CtlId : int {
     ID_STARTUP,
     ID_ATTACH,
     ID_STATUS,
+    ID_OPEN_LOG,
     ID_PAUSE,
     ID_HIDE,
     ID_EXIT,
@@ -119,7 +121,8 @@ const CtlDef kControls[] = {
     {0, WC_STATICW, L"Attach:", kLabel, 680, 491, 50, 18},
     {ID_ATTACH, WC_COMBOBOXW, L"", kCombo, 734, 486, 142, 200},
 
-    {ID_STATUS, WC_STATICW, L"", kLabel | SS_ENDELLIPSIS, 12, 548, 560, 36},
+    {ID_STATUS, WC_STATICW, L"", kLabel | SS_ENDELLIPSIS, 12, 548, 456, 36},
+    {ID_OPEN_LOG, WC_BUTTONW, L"Open &log", kBtn, 476, 550, 100, 30},
     {ID_PAUSE, WC_BUTTONW, L"&Pause all", WS_TABSTOP | BS_AUTOCHECKBOX | BS_PUSHLIKE, 580, 550, 100, 30},
     {ID_HIDE, WC_BUTTONW, L"Close", kBtn, 684, 550, 100, 30},
     {ID_EXIT, WC_BUTTONW, L"E&xit Walley", kBtn, 788, 550, 100, 30},
@@ -491,7 +494,9 @@ LRESULT CALLBACK UiProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_NOTIFY: {
             auto* nm = reinterpret_cast<NMHDR*>(lp);
-            if (nm->idFrom == ID_LIST && nm->code == NM_DBLCLK) {
+            // A click (or double-click) on a library entry applies it right away.
+            if (nm->idFrom == ID_LIST && (nm->code == NM_CLICK || nm->code == NM_DBLCLK) &&
+                reinterpret_cast<NMITEMACTIVATE*>(lp)->iItem >= 0) {
                 int id = SelectedItemId();
                 if (id) {
                     g_ui.app->SetWallpaper(id, SelectedMonitor());
@@ -561,6 +566,7 @@ LRESULT CALLBACK UiProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     break;
                 case ID_PAUSE: app.SetUserPaused(Checked(ID_PAUSE)); break;
                 case ID_HIDE: DestroyWindow(hwnd); break;
+                case ID_OPEN_LOG: OpenLogFile(); break;
                 case ID_EXIT: app.Quit(); break;
                 default:
                     if (code == BN_CLICKED) ApplyFromControls(id);

@@ -2,7 +2,10 @@
 // Implements the Wallpaper Engine web API subset most wallpapers use:
 //   window.wallpaperRegisterAudioListener(cb)        128 audio bands at ~30 Hz
 //   window.wallpaperPropertyListener.applyUserProperties / applyGeneralProperties / setPaused
+// The page is hosted in WebView2's composition mode: it renders into a DirectComposition visual
+// under the host's root, and desktop mouse input is forwarded with SendMouseInput.
 // When paused, the page is snapshotted, hidden and suspended so it uses no CPU or GPU.
+#include "log.h"
 #include "wallpaper.h"
 
 #include "json.h"
@@ -25,6 +28,10 @@ const IID IID_CapturePreviewCompleted = {0x697e05e9, 0x3d8f, 0x45fa, {0x96, 0xf4
 const IID IID_WebView2_3 = {0xA0D6DF20, 0x3B92, 0x416D, {0xAA, 0x0C, 0x43, 0x7A, 0x9C, 0x72, 0x78, 0x57}};
 const IID IID_WebView2_8 = {0xE9632730, 0x6E1E, 0x43AB, {0xB7, 0xB8, 0x7B, 0x2C, 0x9E, 0x62, 0xE0, 0x94}};
 const IID IID_WebView2_19 = {0x6921f954, 0x79b0, 0x437f, {0xa9, 0x97, 0xc8, 0x58, 0x11, 0x89, 0x7c, 0x68}};
+const IID IID_Environment3 = {0x80a22ae3, 0xbe7c, 0x4ce2, {0xaf, 0xe1, 0x5a, 0x50, 0x05, 0x6c, 0xde, 0xeb}};
+const IID IID_CompositionControllerCompleted = {0x02fab84b, 0x1428, 0x4fb7, {0xad, 0x45, 0x1b, 0x2e, 0x64, 0x73, 0x61, 0x84}};
+const IID IID_CompositionController = {0x3df9b733, 0xb9ae, 0x4a15, {0x86, 0xb4, 0xeb, 0x9e, 0xe9, 0x82, 0x64, 0x69}};
+const IID IID_Controller = {0x4d00c0d1, 0x9434, 0x4eb6, {0x80, 0x78, 0x86, 0x97, 0xa5, 0x60, 0x33, 0x4f}};
 const IID IID_Controller2 = {0xc979903e, 0xd4ca, 0x4228, {0x92, 0xeb, 0x47, 0xee, 0x3f, 0xa9, 0x6e, 0xab}};
 
 // Generic COM callback object wrapping a lambda.
@@ -110,12 +117,14 @@ public:
             });
         HRESULT hr = create(nullptr, dataDir.c_str(), nullptr, handler.Get());
         if (FAILED(hr)) Finish(nullptr, hr);
+        else Log(L"Web: starting WebView2 (data in %ls)", dataDir.c_str());
     }
 
 private:
     void Finish(ICoreWebView2Environment* env, HRESULT hr) {
         creating_ = false;
         if (env && SUCCEEDED(hr)) env_ = env;
+        else Log(L"Web: WebView2 environment failed (0x%08X)", (unsigned)hr);
         auto list = std::move(waiting_);
         waiting_.clear();
         for (auto& cb : list) cb(env_.Get(), env_ ? S_OK : (FAILED(hr) ? hr : E_FAIL));
@@ -143,19 +152,6 @@ const wchar_t kBootstrap[] = LR"JS(
   window.wallpaperRegisterMediaTimelineListener = noop;
   window.wallpaperRequestRandomFileForProperty = noop;
   const listener = () => window.wallpaperPropertyListener || {};
-  let btn = 0;
-  const fire = (type, x, y, button) => {
-    const r = window.devicePixelRatio || 1;
-    const cx = x / r, cy = y / r;
-    const el = document.elementFromPoint(cx, cy) || document.body || document.documentElement;
-    if (!el) return;
-    const init = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy,
-                   screenX: cx, screenY: cy, button: button, buttons: btn };
-    const ptype = { mousemove: 'pointermove', mousedown: 'pointerdown', mouseup: 'pointerup' }[type];
-    if (ptype && window.PointerEvent)
-      el.dispatchEvent(new PointerEvent(ptype, Object.assign({ pointerId: 1, pointerType: 'mouse', isPrimary: true }, init)));
-    el.dispatchEvent(new MouseEvent(type, init));
-  };
   chrome.webview.addEventListener('message', (e) => {
     const m = e.data;
     if (!m || typeof m !== 'object') return;
@@ -164,14 +160,6 @@ const wchar_t kBootstrap[] = LR"JS(
       case 'p': { const l = listener(); if (l.applyUserProperties) try { l.applyUserProperties(m.d); } catch (err) { console.error(err); } break; }
       case 'g': { const l = listener(); if (l.applyGeneralProperties) try { l.applyGeneralProperties(m.d); } catch (err) { console.error(err); } break; }
       case 'z': { const l = listener(); if (l.setPaused) try { l.setPaused(m.d); } catch (err) { console.error(err); } break; }
-      case 'm': {
-        const [type, x, y, b] = m.d;
-        if (type === 'mousedown') btn |= (1 << b);
-        if (type === 'mouseup') btn &= ~(1 << b);
-        fire(type, x, y, b);
-        if (type === 'mouseup' && b === 0) fire('click', x, y, 0);
-        break;
-      }
     }
   });
   const ready = () => post('ready');
@@ -190,12 +178,19 @@ public:
         webview_.Reset();
         if (controller_) controller_->Close();
         controller_.Reset();
-        if (snapshot_) DeleteObject(snapshot_);
+        composition_.Reset();
+        if (root_) {
+            if (webVisual_) root_->RemoveVisual(webVisual_.Get());
+            if (snapshot_.visual()) root_->RemoveVisual(snapshot_.visual());
+        }
         SharedEnvironment::Get().RemoveUser();
     }
 
-    bool Create(HWND host, const Item& item, const Settings& s, std::wstring* error) override {
-        host_ = host;
+    bool Create(const HostContext& host, const Item& item, const Settings& s, std::wstring* error) override {
+        host_ = host.hwnd;
+        root_ = host.root;
+        width_ = host.width;
+        height_ = host.height;
         settings_ = s;
         path_ = item.path;
         properties_ = item.properties;
@@ -203,12 +198,29 @@ public:
             if (error) *error = L"File not found: " + path_;
             return false;
         }
+        Gpu* gpu = GetGpu();
+        if (!gpu || FAILED(gpu->dcomp->CreateVisual(&webVisual_))) {
+            if (error) *error = L"DirectComposition is not available (see the log).";
+            return false;
+        }
+        // Black until the page draws its first frame.
+        if (snapshot_.Create(width_, height_)) {
+            root_->AddVisual(snapshot_.visual(), FALSE, nullptr);
+            if (auto* dc = snapshot_.BeginDraw()) {
+                dc->Clear(D2D1::ColorF(0, 0, 0, 1));
+                snapshot_.EndDraw();
+            }
+        }
+        root_->AddVisual(webVisual_.Get(), FALSE, nullptr);  // on top of the snapshot
+        CommitComposition();
+
         std::weak_ptr<int> weak = alive_;
         SharedEnvironment::Get().Request([this, weak](ICoreWebView2Environment* env, HRESULT hr) {
             if (weak.expired()) return;
             if (!env) {
                 error_ = FormatW(L"WebView2 runtime is not available (0x%08X). Install the Microsoft Edge WebView2 Runtime.",
                                  (unsigned)hr);
+                RequestPolicyUpdate();
                 return;
             }
             CreateController(env);
@@ -217,7 +229,16 @@ public:
     }
 
     void Resize(int w, int h) override {
+        width_ = w;
+        height_ = h;
         if (controller_) controller_->put_Bounds(RECT{0, 0, w, h});
+        if (snapshot_.visual() && !paused_) {
+            snapshot_.Resize(w, h);
+            if (auto* dc = snapshot_.BeginDraw()) {
+                dc->Clear(D2D1::ColorF(0, 0, 0, 1));
+                snapshot_.EndDraw();
+            }
+        }
     }
 
     void SetPaused(bool paused) override {
@@ -235,18 +256,6 @@ public:
         SendGeneralProperties();
     }
 
-    void Paint(HDC dc, const RECT& client) override {
-        FillRect(dc, &client, (HBRUSH)GetStockObject(BLACK_BRUSH));
-        if (!snapshot_ || !paused_) return;
-        HDC mem = CreateCompatibleDC(dc);
-        HGDIOBJ old = SelectObject(mem, snapshot_);
-        BITMAP bm{};
-        GetObject(snapshot_, sizeof(bm), &bm);
-        BitBlt(dc, 0, 0, bm.bmWidth, bm.bmHeight, mem, 0, 0, SRCCOPY);
-        SelectObject(mem, old);
-        DeleteDC(mem);
-    }
-
     bool WantsAudio() const override { return audioRequested_ && settings_.audioReactive && !paused_; }
 
     void OnAudio(const float* bands) override {
@@ -261,52 +270,75 @@ public:
         PostJson(json);
     }
 
-    bool WantsMouse() const override { return settings_.interactive && webview_ && !paused_; }
+    bool WantsMouse() const override { return settings_.interactive && composition_ && !paused_; }
 
     void OnMouse(UINT msg, int x, int y) override {
-        const char* type = nullptr;
-        int button = 0;
+        if (!composition_) return;
+        COREWEBVIEW2_MOUSE_EVENT_KIND kind;
         switch (msg) {
-            case WM_MOUSEMOVE: type = "mousemove"; break;
-            case WM_LBUTTONDOWN: type = "mousedown"; break;
-            case WM_LBUTTONUP: type = "mouseup"; break;
-            case WM_RBUTTONDOWN: type = "mousedown"; button = 2; break;
-            case WM_RBUTTONUP: type = "mouseup"; button = 2; break;
+            case WM_MOUSEMOVE: kind = COREWEBVIEW2_MOUSE_EVENT_KIND_MOVE; break;
+            case WM_LBUTTONDOWN: kind = COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_DOWN; buttons_ |= 1; break;
+            case WM_LBUTTONUP: kind = COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_UP; buttons_ &= ~1; break;
+            case WM_RBUTTONDOWN: kind = COREWEBVIEW2_MOUSE_EVENT_KIND_RIGHT_BUTTON_DOWN; buttons_ |= 2; break;
+            case WM_RBUTTONUP: kind = COREWEBVIEW2_MOUSE_EVENT_KIND_RIGHT_BUTTON_UP; buttons_ &= ~2; break;
+            case WM_MOUSELEAVE: kind = COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE; break;
             default: return;
         }
-        char buf[96];
-        snprintf(buf, sizeof buf, "{\"t\":\"m\",\"d\":[\"%s\",%d,%d,%d]}", type, x, y, button);
-        PostJson(buf);
+        POINT pt{x, y};
+        if (kind == COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE) pt = POINT{0, 0};
+        composition_->SendMouseInput(kind, (COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS)buttons_, 0, pt);
     }
 
     std::wstring Error() const override { return error_; }
 
 private:
     void CreateController(ICoreWebView2Environment* env) {
+        ComPtr<ICoreWebView2Environment3> env3;
+        if (FAILED(env->QueryInterface(IID_Environment3, reinterpret_cast<void**>(env3.GetAddressOf())))) {
+            error_ = L"The installed WebView2 runtime is too old. Update the Microsoft Edge WebView2 Runtime.";
+            Log(L"Web: ICoreWebView2Environment3 not available");
+            RequestPolicyUpdate();
+            return;
+        }
         std::weak_ptr<int> weak = alive_;
-        auto handler = MakeCallback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, HRESULT, ICoreWebView2Controller*>(
-            IID_ControllerCompleted, [this, weak](HRESULT hr, ICoreWebView2Controller* controller) -> HRESULT {
+        auto handler = MakeCallback<ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler, HRESULT,
+                                    ICoreWebView2CompositionController*>(
+            IID_CompositionControllerCompleted, [this, weak](HRESULT hr, ICoreWebView2CompositionController* cc) -> HRESULT {
                 if (weak.expired()) {
-                    if (controller) controller->Close();
+                    ComPtr<ICoreWebView2Controller> c;
+                    if (cc && SUCCEEDED(cc->QueryInterface(IID_Controller, reinterpret_cast<void**>(c.GetAddressOf()))))
+                        c->Close();
                     return S_OK;
                 }
-                if (FAILED(hr) || !controller) {
+                if (FAILED(hr) || !cc) {
+                    Log(L"Web: composition controller failed (0x%08X)", (unsigned)hr);
                     error_ = FormatW(L"Could not create the web view (0x%08X).", (unsigned)hr);
                     RequestPolicyUpdate();
                     return S_OK;
                 }
-                OnControllerReady(controller);
+                OnControllerReady(cc);
                 return S_OK;
             });
-        env->CreateCoreWebView2Controller(host_, handler.Get());
+        HRESULT hr = env3->CreateCoreWebView2CompositionController(host_, handler.Get());
+        if (FAILED(hr)) {
+            Log(L"Web: CreateCoreWebView2CompositionController failed (0x%08X)", (unsigned)hr);
+            error_ = FormatW(L"Could not create the web view (0x%08X).", (unsigned)hr);
+            RequestPolicyUpdate();
+        }
     }
 
-    void OnControllerReady(ICoreWebView2Controller* controller) {
-        controller_ = controller;
+    void OnControllerReady(ICoreWebView2CompositionController* cc) {
+        composition_ = cc;
+        if (FAILED(cc->QueryInterface(IID_Controller, reinterpret_cast<void**>(controller_.GetAddressOf())))) {
+            error_ = L"WebView2 controller interface missing.";
+            return;
+        }
+        HRESULT hr = composition_->put_RootVisualTarget(webVisual_.Get());
+        if (FAILED(hr)) Log(L"Web: put_RootVisualTarget failed (0x%08X)", (unsigned)hr);
         controller_->get_CoreWebView2(&webview_);
-        RECT rc;
-        GetClientRect(host_, &rc);
-        controller_->put_Bounds(rc);
+        controller_->put_Bounds(RECT{0, 0, width_, height_});
+        controller_->put_IsVisible(TRUE);
+        CommitComposition();
 
         ComPtr<ICoreWebView2Controller2> c2;
         if (SUCCEEDED(controller_->QueryInterface(IID_Controller2, reinterpret_cast<void**>(c2.GetAddressOf()))))
@@ -345,6 +377,18 @@ private:
         EventRegistrationToken token;
         webview_->add_WebMessageReceived(onMessage.Get(), &token);
 
+        auto onNav = MakeCallback<ICoreWebView2NavigationCompletedEventHandler, ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs*>(
+            IID_NavigationCompleted, [this, weak](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
+                if (weak.expired()) return S_OK;
+                BOOL ok = FALSE;
+                COREWEBVIEW2_WEB_ERROR_STATUS status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+                args->get_IsSuccess(&ok);
+                args->get_WebErrorStatus(&status);
+                Log(L"Web: navigation finished, success=%d status=%d", (int)ok, (int)status);
+                return S_OK;
+            });
+        webview_->add_NavigationCompleted(onNav.Get(), &token);
+
         webview_->AddScriptToExecuteOnDocumentCreated(kBootstrap, nullptr);
         ApplyMute();
 
@@ -361,6 +405,7 @@ private:
             DWORD len = 2048;
             if (SUCCEEDED(UrlCreateFromPathW(path_.c_str(), buf, &len, 0))) url = buf;
         }
+        Log(L"Web: navigating to %ls", url.c_str());
         webview_->Navigate(url.c_str());
         if (paused_) SnapshotAndSuspend();
         RequestPolicyUpdate();  // the page may want mouse input
@@ -441,26 +486,24 @@ private:
             FAILED(conv->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0,
                                     WICBitmapPaletteTypeCustom)))
             return;
-        UINT w = 0, h = 0;
-        conv->GetSize(&w, &h);
-        BITMAPINFO bi{};
-        bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
-        bi.bmiHeader.biWidth = (LONG)w;
-        bi.bmiHeader.biHeight = -(LONG)h;
-        bi.bmiHeader.biPlanes = 1;
-        bi.bmiHeader.biBitCount = 32;
-        void* bits = nullptr;
-        HBITMAP bmp = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-        if (!bmp) return;
-        if (FAILED(conv->CopyPixels(nullptr, w * 4, w * h * 4, (BYTE*)bits))) { DeleteObject(bmp); return; }
-        if (snapshot_) DeleteObject(snapshot_);
-        snapshot_ = bmp;
+        if (!snapshot_.Resize(width_, height_)) return;
+        ID2D1DeviceContext* dc = snapshot_.BeginDraw();
+        if (!dc) return;
+        dc->Clear(D2D1::ColorF(0, 0, 0, 1));
+        ComPtr<ID2D1Bitmap> bmp;
+        if (SUCCEEDED(dc->CreateBitmapFromWicBitmap(conv.Get(), nullptr, &bmp))) {
+            D2D1_SIZE_F sz = bmp->GetSize();
+            dc->DrawBitmap(bmp.Get(), D2D1::RectF(0, 0, std::min(sz.width, (float)width_), std::min(sz.height, (float)height_)),
+                           1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                           D2D1::RectF(0, 0, std::min(sz.width, (float)width_), std::min(sz.height, (float)height_)));
+        }
+        snapshot_.EndDraw();
     }
 
     void Suspend() {
         if (!controller_ || !paused_) return;
         controller_->put_IsVisible(FALSE);
-        InvalidateRect(host_, nullptr, FALSE);
+        CommitComposition();
         ComPtr<ICoreWebView2_3> w3;
         if (SUCCEEDED(webview_->QueryInterface(IID_WebView2_3, reinterpret_cast<void**>(w3.GetAddressOf())))) {
             auto cb = MakeCallback<ICoreWebView2TrySuspendCompletedHandler, HRESULT, BOOL>(
@@ -475,20 +518,22 @@ private:
         if (SUCCEEDED(webview_->QueryInterface(IID_WebView2_3, reinterpret_cast<void**>(w3.GetAddressOf()))))
             w3->Resume();
         controller_->put_IsVisible(TRUE);
-        if (snapshot_) {
-            DeleteObject(snapshot_);
-            snapshot_ = nullptr;
-        }
+        CommitComposition();
     }
 
     std::shared_ptr<int> alive_ = std::make_shared<int>(0);
     HWND host_ = nullptr;
+    IDCompositionVisual* root_ = nullptr;
+    ComPtr<IDCompositionVisual> webVisual_;
+    Surface snapshot_;  // below the page: black at start, the last frame while paused
+    int width_ = 0, height_ = 0;
+    UINT buttons_ = 0;
     Settings settings_;
     std::wstring path_;
     std::string properties_;
+    ComPtr<ICoreWebView2CompositionController> composition_;
     ComPtr<ICoreWebView2Controller> controller_;
     ComPtr<ICoreWebView2> webview_;
-    HBITMAP snapshot_ = nullptr;
     bool paused_ = false;
     bool audioRequested_ = false;
     std::wstring error_;

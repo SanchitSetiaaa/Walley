@@ -1,5 +1,6 @@
 // Walley entry point: single instance, command-line forwarding, message loop.
 #include "app.h"
+#include "log.h"
 
 namespace {
 
@@ -44,6 +45,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     HeapSetInformation(nullptr, HeapEnableTerminationOnCorruption, nullptr, 0);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
 
+    walley::LogInit();
     walley::App app;
     bool background = HasArg(cmd, L"--background");
     if (!app.Init(instance, !background && !HasArg(cmd, L"--set"))) {

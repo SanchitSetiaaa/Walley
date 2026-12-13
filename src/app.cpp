@@ -1,5 +1,6 @@
 #include "app.h"
 
+#include "log.h"
 #include "ui.h"
 
 #include <dwmapi.h>
@@ -29,6 +30,7 @@ enum MenuId : UINT {
     IDM_PAUSE,
     IDM_NEXT,
     IDM_MUTE,
+    IDM_LOG,
     IDM_EXIT,
 };
 
@@ -109,6 +111,23 @@ DESKTOP_WALLPAPER_POSITION ToNativePosition(FitMode f) {
 }  // namespace
 
 App& TheApp() { return *g_app; }
+
+void ReportDeviceLost(HRESULT hr) {
+    static bool reported = false;
+    if (reported) return;  // one rebuild at a time
+    reported = true;
+    Log(L"GPU device lost (0x%08X); rebuilding", (unsigned)hr);
+    if (g_app && g_app->messageWindow()) PostMessageW(g_app->messageWindow(), WM_WALLEY_RELOAD, 1, 0);
+    // Allow future reports once the rebuild has been queued and processed.
+    struct Reset { static void CALLBACK Fn(HWND, UINT, UINT_PTR id, DWORD) { KillTimer(nullptr, id); reported = false; } };
+    SetTimer(nullptr, 0, 5000, Reset::Fn);
+}
+
+void App::OnDeviceLost() {
+    DestroyHosts();
+    ResetGpu();
+    RebuildHosts();
+}
 
 void RequestPolicyUpdate() {
     if (g_app && g_app->messageWindow()) PostMessageW(g_app->messageWindow(), WM_WALLEY_EVALUATE, 0, 0);
@@ -272,31 +291,54 @@ int App::AssignedItem(int monitorIndex) const {
 void App::DestroyHosts() {
     for (auto& h : hosts_) {
         h->wallpaper.reset();
+        h->root.Reset();
+        h->target.Reset();
         if (h->hwnd && IsWindow(h->hwnd)) DestroyWindow(h->hwnd);
     }
     hosts_.clear();
+    CommitComposition();
 }
 
 void App::RebuildHosts() {
     DestroyHosts();
     desktop_ = FindDesktopTarget(settings_.attach);
-    if (!desktop_.parent || monitors_.empty()) return;
+    if (!desktop_.parent || monitors_.empty()) {
+        Log(L"RebuildHosts: no desktop window (%p) or no monitors (%d)", (void*)desktop_.parent, (int)monitors_.size());
+        return;
+    }
+    Gpu* gpu = GetGpu();
+    if (!gpu) Log(L"RebuildHosts: no GPU device; only native still images can be shown");
 
     auto makeHost = [&](const std::wstring& key, const RECT& rect, std::vector<int> mons) {
         auto h = std::make_unique<Host>();
         h->key = key;
         h->rect = rect;
         h->monitors = std::move(mons);
-        // Windows 11 24H2+ ("raised desktop"): Progman has no redirection bitmap and only
-        // composites WS_EX_LAYERED children, so the host must be layered (fully opaque) or it
-        // is never drawn. This is Microsoft's documented requirement for wallpaper windows.
-        DWORD ex = WS_EX_NOACTIVATE | (desktop_.layered ? WS_EX_LAYERED : 0);
+        // The host has no GDI surface at all: its content comes only from DirectComposition
+        // visuals. This composes correctly both inside the classic WorkerW and inside the
+        // Windows 11 24H2+ Progman (which itself has no redirection surface).
+        DWORD ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_NOPARENTNOTIFY |
+                   WS_EX_TRANSPARENT;
         h->hwnd = CreateWindowExW(ex, kHostClass, L"Walley", WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                                   0, 0, 1, 1, desktop_.parent, nullptr, instance_, nullptr);
-        if (!h->hwnd) return;
-        if (desktop_.layered) SetLayeredWindowAttributes(h->hwnd, 0, 255, LWA_ALPHA);
+        if (!h->hwnd) {
+            Log(L"Host window creation failed (%lu)", GetLastError());
+            return;
+        }
         SetWindowLongPtrW(h->hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(h.get()));
         PlaceHost(h->hwnd, desktop_, rect);
+        if (gpu) {
+            HRESULT hr = gpu->dcomp->CreateTargetForHwnd(h->hwnd, TRUE, &h->target);
+            if (SUCCEEDED(hr)) hr = gpu->dcomp->CreateVisual(&h->root);
+            if (SUCCEEDED(hr)) hr = h->target->SetRoot(h->root.Get());
+            if (FAILED(hr)) {
+                Log(L"Composition target for host failed (0x%08X)", (unsigned)hr);
+                h->target.Reset();
+                h->root.Reset();
+            }
+        }
+        Log(L"Host %ls: %ldx%ld at (%ld,%ld) -> %ls", key.c_str(), rect.right - rect.left, rect.bottom - rect.top,
+            rect.left, rect.top, DescribeWindow(h->hwnd).c_str());
         hosts_.push_back(std::move(h));
     };
 
@@ -331,21 +373,41 @@ void App::LoadHost(Host& h) {
         return;
     }
 
-    h.wallpaper = CreateWallpaperFor(item->type);
-    std::wstring err;
-    if (!h.wallpaper || !h.wallpaper->Create(h.hwnd, *item, settings_, &err)) {
-        h.wallpaper.reset();
-        h.error = err.empty() ? L"Could not load wallpaper." : err;
+    if (!h.root) {
+        h.error = L"The GPU could not be used (see the log file).";
         return;
     }
+    h.root->RemoveAllVisuals();
+    HostContext ctx;
+    ctx.hwnd = h.hwnd;
+    ctx.root = h.root.Get();
+    ctx.width = h.rect.right - h.rect.left;
+    ctx.height = h.rect.bottom - h.rect.top;
+    h.wallpaper = CreateWallpaperFor(item->type);
+    std::wstring err;
+    if (!h.wallpaper || !h.wallpaper->Create(ctx, *item, settings_, &err)) {
+        h.wallpaper.reset();
+        h.root->RemoveAllVisuals();
+        CommitComposition();
+        h.error = err.empty() ? L"Could not load wallpaper." : err;
+        Log(L"Load '%ls' failed: %ls", item->title.c_str(), h.error.c_str());
+        return;
+    }
+    CommitComposition();
+    // Re-assert our place in the desktop (Explorer may have reordered its windows) and show.
+    PlaceHost(h.hwnd, desktop_, h.rect);
     ShowWindow(h.hwnd, SW_SHOWNA);
-    InvalidateRect(h.hwnd, nullptr, TRUE);
+    Log(L"Loaded '%ls' (%ls) on %ls", item->title.c_str(), item->path.c_str(), h.key.c_str());
     h.state = RunState::Running;
     h.nextTick = NowSeconds();
 }
 
 void App::UnloadHost(Host& h) {
     h.wallpaper.reset();
+    if (h.root) {
+        h.root->RemoveAllVisuals();
+        CommitComposition();
+    }
     h.native = false;
     h.nextTick = -1;
     if (h.hwnd) ShowWindow(h.hwnd, SW_HIDE);
@@ -467,6 +529,10 @@ void App::ApplyState(Host& h, RunState state) {
         case RunState::Stopped:
             // Free everything: decoders, browser, GPU surfaces.
             h.wallpaper.reset();
+            if (h.root) {
+                h.root->RemoveAllVisuals();
+                CommitComposition();
+            }
             h.nextTick = -1;
             ShowWindow(h.hwnd, SW_HIDE);
             SetTimer(msgWnd_, TIMER_TRIM, 1500, nullptr);
@@ -762,6 +828,7 @@ void App::ShowTrayMenu() {
     AppendMenuW(menu, MF_STRING, IDM_NEXT, L"&Next wallpaper");
     AppendMenuW(menu, MF_STRING | (settings_.muted ? MF_CHECKED : 0), IDM_MUTE, L"&Mute");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, IDM_LOG, L"Open &log file");
     AppendMenuW(menu, MF_STRING, IDM_EXIT, L"E&xit");
     SetMenuDefaultItem(menu, IDM_OPEN, FALSE);
     POINT pt;
@@ -808,6 +875,7 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case IDM_PAUSE: TogglePause(); break;
                 case IDM_NEXT: NextWallpaper(); break;
                 case IDM_MUTE: SetMuted(!settings_.muted); break;
+                case IDM_LOG: OpenLogFile(); break;
                 case IDM_EXIT: Quit(); break;
             }
             return 0;
@@ -857,6 +925,10 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     EvaluatePolicy();
                     break;
                 case TIMER_SLOW:
+                    if (!desktop_.parent || !DesktopTargetAlive(desktop_)) {
+                        Log(L"Desktop windows changed; re-attaching");
+                        SetTimer(hwnd, TIMER_RELOAD, 200, nullptr);
+                    }
                     EvaluatePolicy();
                     break;
                 case TIMER_PLAYLIST:
@@ -873,6 +945,10 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     TrimMemory();
                     break;
             }
+            return 0;
+        case WM_WALLEY_RELOAD:
+            if (wp == 1) OnDeviceLost();
+            else SetTimer(hwnd, TIMER_RELOAD, 200, nullptr);
             return 0;
         case WM_DISPLAYCHANGE:
             SetTimer(hwnd, TIMER_RELOAD, 800, nullptr);
@@ -915,16 +991,11 @@ LRESULT CALLBACK App::HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_ERASEBKGND:
             return 1;
-        case WM_PAINT: {
-            PAINTSTRUCT ps;
-            HDC dc = BeginPaint(hwnd, &ps);
-            RECT rc;
-            GetClientRect(hwnd, &rc);
-            if (h && h->wallpaper) h->wallpaper->Paint(dc, rc);
-            else FillRect(dc, &rc, (HBRUSH)GetStockObject(BLACK_BRUSH));
-            EndPaint(hwnd, &ps);
+        case WM_PAINT:
+            ValidateRect(hwnd, nullptr);  // all content comes from DirectComposition
             return 0;
-        }
+        case WM_NCHITTEST:
+            return HTTRANSPARENT;
         case WM_SIZE:
             if (h && h->wallpaper) h->wallpaper->Resize(LOWORD(lp), HIWORD(lp));
             return 0;

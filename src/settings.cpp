@@ -148,6 +148,95 @@ void SettingsStore::SetStartWithWindows(bool on) {
 // ---------------------------------------------------------------------------------------------
 // Library
 
+static bool TypeFromExtension(const std::wstring& ext, ItemType& type) {
+    static const wchar_t* images[] = {L".jpg", L".jpeg", L".jpe", L".jfif", L".png", L".bmp", L".dib", L".tif",
+                                      L".tiff", L".webp", L".jxr", L".wdp", L".heic", L".heif", L".ico", L".avif"};
+    static const wchar_t* videos[] = {L".mp4", L".m4v", L".mov", L".webm", L".mkv", L".avi", L".wmv",
+                                      L".asf", L".3gp", L".3g2", L".mpg", L".mpeg", L".ts", L".m2ts"};
+    for (auto e : images) if (ext == e) { type = ItemType::Image; return true; }
+    for (auto e : videos) if (ext == e) { type = ItemType::Video; return true; }
+    if (ext == L".gif") { type = ItemType::Gif; return true; }
+    if (ext == L".html" || ext == L".htm") { type = ItemType::Web; return true; }
+    return false;
+}
+
+// Collects the default values of a Wallpaper Engine project's user properties.
+static std::string ExtractProperties(const Json& project) {
+    const Json& props = project["general"]["properties"];
+    if (!props.isObject()) return {};
+    Json out = Json::MakeObject();
+    for (auto& kv : props.items()) {
+        const Json& v = kv.second["value"];
+        if (!v.isNull()) out.Set(kv.first, v);
+    }
+    return out.Dump();
+}
+
+// Reads a wallpaper folder: a Wallpaper Engine project.json (video / web) or a plain folder
+// with index.html.
+static bool ParseFolder(const std::wstring& path, Item& it, std::wstring* error) {
+    std::wstring projectFile = JoinPath(path, L"project.json");
+    std::string text;
+    if (ReadFileUtf8(projectFile, text)) {
+        bool ok = false;
+        Json project = Json::Parse(text, &ok);
+        if (!ok) { if (error) *error = L"project.json could not be parsed."; return false; }
+        std::wstring type = ToLower(Utf8ToWide(project["type"].str()));
+        std::wstring file = Utf8ToWide(project["file"].str());
+        it.title = Utf8ToWide(project["title"].str());
+        if (type == L"scene") {
+            if (error) *error = L"Wallpaper Engine 'scene' projects use a proprietary format and are not supported. "
+                                L"Video and web projects are supported.";
+            return false;
+        }
+        if (type == L"application") {
+            if (error) *error = L"Application wallpapers are not supported (they run arbitrary programs).";
+            return false;
+        }
+        if (file.empty()) { if (error) *error = L"project.json has no 'file' entry."; return false; }
+        it.path = JoinPath(path, file);
+        if (type == L"video") it.type = ItemType::Video;
+        else if (type == L"web") it.type = ItemType::Web;
+        else if (!TypeFromExtension(FileExtension(it.path), it.type)) {
+            if (error) *error = L"Unsupported project type: " + type;
+            return false;
+        }
+        it.properties = ExtractProperties(project);
+    } else if (FileExists(JoinPath(path, L"index.html"))) {
+        it.type = ItemType::Web;
+        it.path = JoinPath(path, L"index.html");
+    } else {
+        if (error) *error = L"The folder has no project.json or index.html.";
+        return false;
+    }
+    if (it.title.empty()) it.title = FileName(path);
+    return true;
+}
+
+// Wallpapers shipped next to the exe (<exe dir>\wallpapers\<name>). Their ids are derived from
+// the folder name so assignments survive updates.
+static void AddBundled(std::vector<Item>& items) {
+    std::wstring root = JoinPath(ExeDirectory(), L"wallpapers");
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(JoinPath(root, L"*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    std::vector<std::wstring> names;
+    do {
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.cFileName[0] != L'.') names.push_back(fd.cFileName);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    std::sort(names.begin(), names.end());
+    for (auto& name : names) {
+        Item it;
+        if (!ParseFolder(JoinPath(root, name), it, nullptr) || !FileExists(it.path)) continue;
+        uint32_t hash = 2166136261u;
+        for (wchar_t c : ToLower(name)) hash = (hash ^ (uint32_t)c) * 16777619u;
+        it.id = 1000000 + (int)(hash % 1000000000u);
+        it.builtin = true;
+        items.push_back(it);
+    }
+}
+
 void Library::Load() {
     items_.clear();
     for (int i = 0; i < (int)SceneKind::Count; ++i) {
@@ -159,6 +248,7 @@ void Library::Load() {
         it.builtin = true;
         items_.push_back(it);
     }
+    AddBundled(items_);
 
     std::wstring f = LibraryPath();
     nextId_ = std::max(100, IniInt(f, L"library", L"nextId", 100));
@@ -216,71 +306,13 @@ int Library::IndexOf(int id) const {
     return -1;
 }
 
-static bool TypeFromExtension(const std::wstring& ext, ItemType& type) {
-    static const wchar_t* images[] = {L".jpg", L".jpeg", L".jpe", L".jfif", L".png", L".bmp", L".dib", L".tif",
-                                      L".tiff", L".webp", L".jxr", L".wdp", L".heic", L".heif", L".ico", L".avif"};
-    static const wchar_t* videos[] = {L".mp4", L".m4v", L".mov", L".webm", L".mkv", L".avi", L".wmv",
-                                      L".asf", L".3gp", L".3g2", L".mpg", L".mpeg", L".ts", L".m2ts"};
-    for (auto e : images) if (ext == e) { type = ItemType::Image; return true; }
-    for (auto e : videos) if (ext == e) { type = ItemType::Video; return true; }
-    if (ext == L".gif") { type = ItemType::Gif; return true; }
-    if (ext == L".html" || ext == L".htm") { type = ItemType::Web; return true; }
-    return false;
-}
-
-// Collects the default values of a Wallpaper Engine project's user properties.
-static std::string ExtractProperties(const Json& project) {
-    const Json& props = project["general"]["properties"];
-    if (!props.isObject()) return {};
-    Json out = Json::MakeObject();
-    for (auto& kv : props.items()) {
-        const Json& v = kv.second["value"];
-        if (!v.isNull()) out.Set(kv.first, v);
-    }
-    return out.Dump();
-}
-
 int Library::AddPath(const std::wstring& rawPath, std::wstring* error) {
     std::wstring path = rawPath;
     while (!path.empty() && (path.back() == L'\\' || path.back() == L'/')) path.pop_back();
 
     Item it;
     if (DirectoryExists(path)) {
-        std::wstring projectFile = JoinPath(path, L"project.json");
-        std::string text;
-        if (ReadFileUtf8(projectFile, text)) {
-            bool ok = false;
-            Json project = Json::Parse(text, &ok);
-            if (!ok) { if (error) *error = L"project.json could not be parsed."; return 0; }
-            std::wstring type = ToLower(Utf8ToWide(project["type"].str()));
-            std::wstring file = Utf8ToWide(project["file"].str());
-            it.title = Utf8ToWide(project["title"].str());
-            if (type == L"scene") {
-                if (error) *error = L"Wallpaper Engine 'scene' projects use a proprietary format and are not supported. "
-                                    L"Video and web projects are supported.";
-                return 0;
-            }
-            if (type == L"application") {
-                if (error) *error = L"Application wallpapers are not supported (they run arbitrary programs).";
-                return 0;
-            }
-            if (file.empty()) { if (error) *error = L"project.json has no 'file' entry."; return 0; }
-            it.path = JoinPath(path, file);
-            if (type == L"video") it.type = ItemType::Video;
-            else if (type == L"web") it.type = ItemType::Web;
-            else if (!TypeFromExtension(FileExtension(it.path), it.type)) {
-                if (error) *error = L"Unsupported project type: " + type;
-                return 0;
-            }
-            it.properties = ExtractProperties(project);
-        } else if (FileExists(JoinPath(path, L"index.html"))) {
-            it.type = ItemType::Web;
-            it.path = JoinPath(path, L"index.html");
-        } else {
-            if (error) *error = L"The folder has no project.json or index.html.";
-            return 0;
-        }
-        if (it.title.empty()) it.title = FileName(path);
+        if (!ParseFolder(path, it, error)) return 0;
     } else if (FileExists(path)) {
         std::wstring ext = FileExtension(path);
         if (!TypeFromExtension(ext, it.type)) {

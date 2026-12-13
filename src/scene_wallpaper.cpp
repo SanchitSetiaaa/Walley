@@ -19,21 +19,27 @@ constexpr float kPi = 3.14159265f;
 
 class SceneWallpaper : public Wallpaper {
 public:
-    bool Create(HWND host, const Item& item, const Settings& s, std::wstring* error) override {
-        host_ = host;
+    ~SceneWallpaper() override {
+        if (root_ && surface_.visual()) root_->RemoveVisual(surface_.visual());
+    }
+
+    bool Create(const HostContext& host, const Item& item, const Settings& s, std::wstring* error) override {
+        host_ = host.hwnd;
+        root_ = host.root;
         kind_ = item.scene();
         background_ = item.background;
         fps_ = s.fps;
         audioAllowed_ = s.audioReactive;
-        RECT rc;
-        GetClientRect(host, &rc);
-        width_ = (float)std::max<LONG>(1, rc.right);
-        height_ = (float)std::max<LONG>(1, rc.bottom);
+        width_ = (float)std::max(1, host.width);
+        height_ = (float)std::max(1, host.height);
         Seed();
-        if (!EnsureTarget()) {
-            if (error) *error = L"Direct2D is not available.";
+        if (!surface_.Create(host.width, host.height)) {
+            if (error) *error = L"Could not create a GPU surface (see the log).";
             return false;
         }
+        root_->AddVisual(surface_.visual(), FALSE, nullptr);
+        Render(0);
+        CommitComposition();
         lastTime_ = NowSeconds();
         return true;
     }
@@ -45,7 +51,8 @@ public:
         height_ = nh;
         bgBitmap_.Reset();
         bgSource_.Reset();
-        if (target_) target_->Resize(D2D1::SizeU((UINT32)w, (UINT32)h));
+        gradient_.Reset();
+        surface_.Resize(w, h);
         Seed();
         Render(0);
     }
@@ -72,8 +79,6 @@ public:
         Render(dt);
         return now + 1.0 / std::max(1, fps_);
     }
-
-    void Paint(HDC, const RECT&) override { Render(0); }
 
     bool WantsAudio() const override { return audioAllowed_ && kind_ == SceneKind::Visualizer; }
 
@@ -205,17 +210,6 @@ private:
         }
     }
 
-    bool EnsureTarget() {
-        if (target_) return true;
-        D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties();
-        D2D1_HWND_RENDER_TARGET_PROPERTIES hp = D2D1::HwndRenderTargetProperties(
-            host_, D2D1::SizeU((UINT32)width_, (UINT32)height_), D2D1_PRESENT_OPTIONS_IMMEDIATELY);
-        if (FAILED(D2DFactory()->CreateHwndRenderTarget(props, hp, &target_))) return false;
-        target_->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &brush_);
-        bgBitmap_.Reset();
-        return true;
-    }
-
     void EnsureBackground() {
         if (bgBitmap_ || background_.empty() || bgFailed_) return;
         if (!bgSource_) {
@@ -263,9 +257,10 @@ private:
     }
 
     void Render(float) {
-        if (!EnsureTarget()) return;
-        target_->BeginDraw();
-        target_->SetTransform(D2D1::Matrix3x2F::Identity());
+        target_ = surface_.BeginDraw();
+        if (!target_) return;
+        if (!brush_) target_->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &brush_);
+        if (!brush_) { surface_.EndDraw(); return; }
         DrawBackground();
         switch (kind_) {
             case SceneKind::Particles: DrawParticles(); break;
@@ -275,14 +270,8 @@ private:
             case SceneKind::Visualizer: DrawVisualizer(); break;
             default: break;
         }
-        HRESULT hr = target_->EndDraw();
-        if (hr == (HRESULT)D2DERR_RECREATE_TARGET) {
-            brush_.Reset();
-            gradient_.Reset();
-            bgBitmap_.Reset();
-            target_.Reset();
-        }
-        ValidateRect(host_, nullptr);
+        surface_.EndDraw();
+        target_ = nullptr;
     }
 
     void DrawParticles() {
@@ -383,7 +372,9 @@ private:
     float bands_[128] = {};
     std::mt19937 rng_{12345};
 
-    ComPtr<ID2D1HwndRenderTarget> target_;
+    IDCompositionVisual* root_ = nullptr;
+    Surface surface_;
+    ID2D1DeviceContext* target_ = nullptr;  // valid between BeginDraw and EndDraw
     ComPtr<ID2D1SolidColorBrush> brush_;
     ComPtr<ID2D1LinearGradientBrush> gradient_;
     ComPtr<ID2D1Bitmap> bgBitmap_;

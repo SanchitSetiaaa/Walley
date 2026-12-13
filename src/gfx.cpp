@@ -2,16 +2,6 @@
 
 namespace walley {
 
-ID2D1Factory* D2DFactory() {
-    static ComPtr<ID2D1Factory> factory;
-    if (!factory) {
-        D2D1_FACTORY_OPTIONS opts{};
-        D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), &opts,
-                          reinterpret_cast<void**>(factory.GetAddressOf()));
-    }
-    return factory.Get();
-}
-
 IWICImagingFactory* WicFactory() {
     static ComPtr<IWICImagingFactory> factory;
     if (!factory) {
