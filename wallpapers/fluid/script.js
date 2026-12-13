@@ -1502,7 +1502,12 @@ function hoverMove (posX, posY) {
         pointer.moved = false;
         pointer.deltaX = pointer.deltaY = 0;
     }
+    if (pointer.moved && !reportedStir) {
+        reportedStir = true;
+        try { window.chrome.webview.postMessage('log:fluid stirred by the mouse'); } catch (_) {}
+    }
 }
+let reportedStir = false;
 
 canvas.addEventListener('mousemove', e => {
     if (usingWallpaperCursor) return;  // Walley delivers the cursor itself (below)

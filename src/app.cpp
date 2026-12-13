@@ -35,7 +35,6 @@ enum MenuId : UINT {
 };
 
 App* g_app = nullptr;
-volatile LONG g_mouseMovePending = 0;
 
 // GUID_CONSOLE_DISPLAY_STATE / GUID_ACDC_POWER_SOURCE (defined locally to avoid extra libs).
 const GUID kDisplayState = {0x6fe69556, 0x704a, 0x47a0, {0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}};
@@ -559,37 +558,20 @@ void App::UpdateMouseHook() {
     if (settings_.interactive)
         for (auto& h : hosts_)
             if (h->wallpaper && h->state == RunState::Running && h->wallpaper->WantsMouse()) need = true;
-    if (need && !mouseHook_) {
-        mouseHook_ = SetWindowsHookExW(WH_MOUSE_LL, MouseHookProc, instance_, 0);
-        Log(mouseHook_ ? L"Mouse forwarding on" : L"Mouse hook failed (%lu)", GetLastError());
+    if (need == rawMouse_) return;
+    // Raw input instead of a low-level hook: Windows never drops it for being slow, it costs
+    // nothing in other apps, and games' anti-cheat does not object to it.
+    RAWINPUTDEVICE rid{};
+    rid.usUsagePage = 0x01;  // generic desktop
+    rid.usUsage = 0x02;      // mouse
+    rid.dwFlags = need ? RIDEV_INPUTSINK : RIDEV_REMOVE;
+    rid.hwndTarget = need ? msgWnd_ : nullptr;
+    if (RegisterRawInputDevices(&rid, 1, sizeof(rid))) {
+        rawMouse_ = need;
+        Log(need ? L"Mouse forwarding on" : L"Mouse forwarding off");
+    } else {
+        Log(L"RegisterRawInputDevices failed (%lu)", GetLastError());
     }
-    if (!need && mouseHook_) {
-        Log(L"Mouse forwarding off");
-        UnhookWindowsHookEx(mouseHook_);
-        mouseHook_ = nullptr;
-    }
-}
-
-LRESULT CALLBACK App::MouseHookProc(int code, WPARAM wp, LPARAM lp) {
-    // Keep this as cheap as possible: it runs for every mouse event on the system.
-    if (code == HC_ACTION && g_app) {
-        auto* m = reinterpret_cast<MSLLHOOKSTRUCT*>(lp);
-        LPARAM pos = MAKELPARAM((short)m->pt.x, (short)m->pt.y);
-        switch (wp) {
-            case WM_MOUSEMOVE:
-                // At most one move in flight; the UI thread reads the freshest position.
-                if (InterlockedCompareExchange(&g_mouseMovePending, 1, 0) == 0)
-                    PostMessageW(g_app->msgWnd_, WM_WALLEY_MOUSE, WM_MOUSEMOVE, pos);
-                break;
-            case WM_LBUTTONDOWN:
-            case WM_LBUTTONUP:
-            case WM_RBUTTONDOWN:
-            case WM_RBUTTONUP:
-                PostMessageW(g_app->msgWnd_, WM_WALLEY_MOUSE, wp, pos);
-                break;
-        }
-    }
-    return CallNextHookEx(nullptr, code, wp, lp);
 }
 
 void CALLBACK App::WinEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD, DWORD) {
@@ -710,8 +692,11 @@ void App::ShowSettings() { ShowSettingsWindow(*this); }
 void App::Quit() {
     RemoveTrayIcon();
     CloseSettingsWindow();
-    if (mouseHook_) UnhookWindowsHookEx(mouseHook_);
-    mouseHook_ = nullptr;
+    if (rawMouse_) {
+        RAWINPUTDEVICE rid{0x01, 0x02, RIDEV_REMOVE, nullptr};
+        RegisterRawInputDevices(&rid, 1, sizeof(rid));
+        rawMouse_ = false;
+    }
     for (auto h : eventHooks_)
         if (h) UnhookWinEvent(h);
     audio_->Stop();
@@ -908,10 +893,31 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (h->wallpaper && h->state == RunState::Running && h->wallpaper->WantsAudio()) h->wallpaper->OnAudio(bands);
             return 0;
         }
+        case WM_INPUT: {
+            RAWINPUT ri;
+            UINT size = sizeof(ri);
+            if (GetRawInputData((HRAWINPUT)lp, RID_INPUT, &ri, &size, sizeof(RAWINPUTHEADER)) != (UINT)-1 &&
+                ri.header.dwType == RIM_TYPEMOUSE) {
+                POINT cur;
+                GetCursorPos(&cur);
+                LPARAM pos = MAKELPARAM((short)cur.x, (short)cur.y);
+                USHORT f = ri.data.mouse.usButtonFlags;
+                if (f & RI_MOUSE_LEFT_BUTTON_DOWN) PostMessageW(hwnd, WM_WALLEY_MOUSE, WM_LBUTTONDOWN, pos);
+                if (f & RI_MOUSE_LEFT_BUTTON_UP) PostMessageW(hwnd, WM_WALLEY_MOUSE, WM_LBUTTONUP, pos);
+                if (f & RI_MOUSE_RIGHT_BUTTON_DOWN) PostMessageW(hwnd, WM_WALLEY_MOUSE, WM_RBUTTONDOWN, pos);
+                if (f & RI_MOUSE_RIGHT_BUTTON_UP) PostMessageW(hwnd, WM_WALLEY_MOUSE, WM_RBUTTONUP, pos);
+                // Moves are coalesced: at most one queued, it reads the freshest position.
+                if (!mousePending_) {
+                    mousePending_ = true;
+                    PostMessageW(hwnd, WM_WALLEY_MOUSE, WM_MOUSEMOVE, pos);
+                }
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
         case WM_WALLEY_MOUSE: {
             POINT pt = {(short)LOWORD(lp), (short)HIWORD(lp)};
             if (wp == WM_MOUSEMOVE) {
-                InterlockedExchange(&g_mouseMovePending, 0);
+                mousePending_ = false;
                 GetCursorPos(&pt);  // freshest position
             }
             // Only forward while the cursor is over the desktop itself (icons or empty desktop),
@@ -922,8 +928,10 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (root) GetClassNameW(root, cls, 64);
             bool desktop = !under || wcscmp(cls, L"Progman") == 0 || wcscmp(cls, L"WorkerW") == 0 ||
                            IsOwnHost(under);
-            static int logged = 0;
-            if (logged < 3 && wp == WM_MOUSEMOVE) {
+            // Log when the cursor moves between "over the desktop" and "over something else".
+            static int lastState = -1, logged = 0;
+            if (wp == WM_MOUSEMOVE && (int)desktop != lastState && logged < 40) {
+                lastState = (int)desktop;
                 ++logged;
                 Log(L"Mouse at (%ld,%ld) over %ls (root %ls): %ls", pt.x, pt.y, DescribeWindow(under).c_str(),
                     DescribeWindow(root).c_str(), desktop ? L"forwarded" : L"ignored");

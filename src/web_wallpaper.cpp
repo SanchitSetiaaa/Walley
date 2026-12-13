@@ -163,6 +163,7 @@ const wchar_t kBootstrap[] = LR"JS(
         // Desktop cursor from Walley, in physical pixels: [x, y, buttons, kind].
         const r = window.devicePixelRatio || 1;
         const [px, py, buttons, kind] = m.d;
+        if (!window.__walleyCursorOk) { window.__walleyCursorOk = true; post('cursor:ok'); }
         window.dispatchEvent(new CustomEvent('wallpapercursor',
           { detail: { x: px / r, y: py / r, px, py, buttons, kind } }));
         break;
@@ -170,6 +171,8 @@ const wchar_t kBootstrap[] = LR"JS(
       case 'z': { const l = listener(); if (l.setPaused) try { l.setPaused(m.d); } catch (err) { console.error(err); } break; }
     }
   });
+  let errors = 0;
+  window.addEventListener('error', (e) => { if (errors++ < 5) post('log:error: ' + e.message + ' @' + e.filename + ':' + e.lineno); });
   const ready = () => post('ready');
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ready); else ready();
   window.addEventListener('load', ready);
@@ -389,6 +392,8 @@ private:
                         RequestPolicyUpdate();
                     }
                     else if (m == L"ready") SendAllProperties();
+                    else if (m == L"cursor:ok") Log(L"Web: page is receiving the desktop cursor");
+                    else if (m.rfind(L"log:", 0) == 0) Log(L"Web page: %ls", m.c_str() + 4);
                 }
                 return S_OK;
             });

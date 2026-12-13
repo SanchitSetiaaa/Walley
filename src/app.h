@@ -62,7 +62,6 @@ private:
 
     static LRESULT CALLBACK MsgWndProc(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK HostWndProc(HWND, UINT, WPARAM, LPARAM);
-    static LRESULT CALLBACK MouseHookProc(int, WPARAM, LPARAM);
     static void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD);
     LRESULT HandleMessage(HWND, UINT, WPARAM, LPARAM);
 
@@ -95,7 +94,8 @@ private:
     std::vector<std::unique_ptr<Host>> hosts_;
     DesktopTarget desktop_;
     std::unique_ptr<AudioCapture> audio_;
-    HHOOK mouseHook_ = nullptr;
+    bool rawMouse_ = false;            // raw mouse input registered (desktop interaction)
+    bool mousePending_ = false;        // a coalesced cursor update is queued
     HWINEVENTHOOK eventHooks_[4] = {};
     HANDLE frameTimer_ = nullptr;
     UINT taskbarCreatedMsg_ = 0;
