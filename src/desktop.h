@@ -10,6 +10,7 @@ struct DesktopTarget {
     HWND insertAfter = nullptr;   // z-order hint (Windows 11 24H2+ "raised desktop")
     HWND workerw = nullptr;       // WorkerW that paints the regular wallpaper
     bool raised = false;          // true on the 24H2+ desktop layout
+    bool layered = false;         // host windows must be WS_EX_LAYERED to be composited
 };
 
 DesktopTarget FindDesktopTarget(AttachMode mode);

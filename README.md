@@ -124,9 +124,11 @@ See `samples/aurora-web` for a complete example.
 
 ## Troubleshooting
 
-- **Nothing appears behind the icons.** In *Performance → Attach*, try *WorkerW* or
-  *Progman*. Windows 11 24H2 changed how the desktop is built, and *Automatic* handles both
-  layouts. After an Explorer restart Walley re-attaches by itself.
+- **Nothing appears behind the icons.** Keep *Performance → Attach* on *Automatic*. It
+  detects the classic desktop and the Windows 11 24H2+ "raised desktop", where the wallpaper
+  must be a layered window placed under the icons. The status line at the bottom of the window
+  says which layout was found. If it still fails, try *Progman* or *WorkerW*. After an Explorer
+  restart Walley re-attaches by itself.
 - **A video shows an error.** Its codec is missing. Install the free *HEVC*, *VP9* or *AV1
   Video Extensions* from the Microsoft Store, or use an H.264 mp4. On Windows N editions,
   install the *Media Feature Pack*.

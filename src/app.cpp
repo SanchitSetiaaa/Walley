@@ -287,9 +287,14 @@ void App::RebuildHosts() {
         h->key = key;
         h->rect = rect;
         h->monitors = std::move(mons);
-        h->hwnd = CreateWindowExW(WS_EX_NOACTIVATE, kHostClass, L"Walley", WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+        // Windows 11 24H2+ ("raised desktop"): Progman has no redirection bitmap and only
+        // composites WS_EX_LAYERED children, so the host must be layered (fully opaque) or it
+        // is never drawn. This is Microsoft's documented requirement for wallpaper windows.
+        DWORD ex = WS_EX_NOACTIVATE | (desktop_.layered ? WS_EX_LAYERED : 0);
+        h->hwnd = CreateWindowExW(ex, kHostClass, L"Walley", WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                                   0, 0, 1, 1, desktop_.parent, nullptr, instance_, nullptr);
         if (!h->hwnd) return;
+        if (desktop_.layered) SetLayeredWindowAttributes(h->hwnd, 0, 255, LWA_ALPHA);
         SetWindowLongPtrW(h->hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(h.get()));
         PlaceHost(h->hwnd, desktop_, rect);
         hosts_.push_back(std::move(h));
@@ -668,6 +673,7 @@ std::wstring App::StatusText() const {
         s += L".";
     }
     if (!desktop_.parent) s += L" Could not find the desktop window.";
+    else s += desktop_.raised ? L" [Windows 11 24H2+ desktop]" : L" [classic desktop]";
     return s + errors;
 }
 

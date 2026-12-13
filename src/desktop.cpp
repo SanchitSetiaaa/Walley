@@ -41,6 +41,7 @@ DesktopTarget FindDesktopTarget(AttachMode mode) {
         // Windows 11 24H2+: icons and WorkerW are children of Progman.
         t.raised = true;
         t.workerw = FindWindowExW(progman, nullptr, L"WorkerW", nullptr);
+        t.layered = true;
         if (mode == AttachMode::WorkerW && t.workerw) {
             t.parent = t.workerw;
         } else {
