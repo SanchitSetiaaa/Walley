@@ -1,0 +1,49 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $dist = "dist/Walley"
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          Copy-Item build/Release/Walley.exe, build/Release/WebView2Loader.dll, README.md $dist
+          Copy-Item -Recurse samples "$dist/samples"
+          Compress-Archive -Path $dist -DestinationPath dist/Walley-win-x64.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Walley-win-x64
+          path: dist/Walley
+
+  mingw:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install MinGW-w64
+        run: sudo apt-get update && sudo apt-get install -y g++-mingw-w64-x86-64-posix cmake
+      - name: Build
+        run: |
+          cat > mingw.cmake <<'TC'
+          set(CMAKE_SYSTEM_NAME Windows)
+          set(CMAKE_SYSTEM_PROCESSOR x86_64)
+          set(CMAKE_CXX_COMPILER x86_64-w64-mingw32-g++-posix)
+          set(CMAKE_RC_COMPILER x86_64-w64-mingw32-windres)
+          TC
+          cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=mingw.cmake -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel

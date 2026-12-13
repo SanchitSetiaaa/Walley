@@ -1,0 +1,11 @@
+{
+  "title": "Aurora (audio-reactive sample)",
+  "type": "web",
+  "file": "index.html",
+  "general": {
+    "properties": {
+      "color": { "order": 0, "text": "Color", "type": "color", "value": "0.35 0.75 1" },
+      "particles": { "order": 1, "text": "Particles", "type": "slider", "min": 20, "max": 300, "value": 120 }
+    }
+  }
+}

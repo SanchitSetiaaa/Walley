@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Aurora</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #05060d; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+// Sample Walley / Wallpaper Engine compatible web wallpaper:
+// - wallpaperPropertyListener.applyUserProperties  -> colour and particle count from project.json
+// - wallpaperPropertyListener.applyGeneralProperties -> fps limit chosen in Walley
+// - wallpaperRegisterAudioListener                  -> 128 audio bands
+// - mouse events are forwarded from the desktop
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, fps = 30, color = [90, 190, 255], count = 120, audio = new Array(128).fill(0);
+let mouse = { x: -1e4, y: -1e4 }, parts = [];
+
+function resize() {
+  const r = window.devicePixelRatio || 1;
+  W = canvas.width = Math.floor(innerWidth * r);
+  H = canvas.height = Math.floor(innerHeight * r);
+  seed();
+}
+function seed() {
+  parts = Array.from({ length: count }, () => ({
+    x: Math.random() * W, y: Math.random() * H, vx: (Math.random() - .5) * 30, vy: (Math.random() - .5) * 30,
+    r: 1 + Math.random() * 2.5 }));
+}
+window.wallpaperPropertyListener = {
+  applyUserProperties(p) {
+    if (p.color) color = p.color.value.split(' ').map(v => Math.round(parseFloat(v) * 255));
+    if (p.particles) { count = p.particles.value | 0; seed(); }
+  },
+  applyGeneralProperties(p) { if (p.fps) fps = p.fps; },
+};
+if (window.wallpaperRegisterAudioListener) window.wallpaperRegisterAudioListener(a => { audio = a; });
+addEventListener('mousemove', e => { const r = devicePixelRatio || 1; mouse.x = e.clientX * r; mouse.y = e.clientY * r; });
+addEventListener('click', () => { for (const p of parts) { p.vx *= -3; p.vy *= -3; } });
+addEventListener('resize', resize);
+resize();
+
+let last = 0, t = 0;
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (now - last < 1000 / fps - 1) return;          // honour the fps limit
+  const dt = Math.min(0.1, (now - last) / 1000); last = now; t += dt;
+  let bass = 0; for (let i = 0; i < 8; i++) bass += (audio[i] + audio[64 + i]) / 16;
+
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#05060d'); g.addColorStop(1, '#0c0a1f');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+
+  // aurora ribbons
+  for (let k = 0; k < 3; k++) {
+    ctx.beginPath();
+    for (let x = 0; x <= W; x += W / 60) {
+      const y = H * (0.35 + k * 0.08) + Math.sin(x / W * 6 + t * (0.4 + k * 0.2)) * H * (0.06 + bass * 0.12);
+      x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = `rgba(${color[0]},${color[1]},${color[2]},${0.15 + 0.1 * k})`;
+    ctx.lineWidth = H * (0.04 + bass * 0.05);
+    ctx.stroke();
+  }
+  // particles
+  ctx.fillStyle = `rgb(${color[0]},${color[1]},${color[2]})`;
+  for (const p of parts) {
+    const dx = p.x - mouse.x, dy = p.y - mouse.y, d = Math.hypot(dx, dy);
+    if (d < 150 && d > 0) { p.vx += dx / d * 200 * dt; p.vy += dy / d * 200 * dt; }
+    p.vx *= 0.99; p.vy *= 0.99;
+    p.x = (p.x + p.vx * dt + W) % W; p.y = (p.y + p.vy * dt + H) % H;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r * (1 + bass * 2), 0, 6.283); ctx.fill();
+  }
+  // spectrum
+  const bw = W / 128;
+  for (let i = 0; i < 128; i++) {
+    const h = Math.min(1, audio[i]) * H * 0.18;
+    ctx.fillStyle = `rgba(${color[0]},${color[1]},${color[2]},0.5)`;
+    ctx.fillRect(i * bw, H - h, bw * 0.7, h);
+  }
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
