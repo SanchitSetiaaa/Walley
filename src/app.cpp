@@ -56,6 +56,11 @@ bool Covers(const RECT& outer, const RECT& inner) {
     return outer.left <= inner.left && outer.top <= inner.top && outer.right >= inner.right && outer.bottom >= inner.bottom;
 }
 
+bool IsOwnHost(HWND hwnd) {
+    wchar_t cls[64] = {};
+    return hwnd && GetClassNameW(hwnd, cls, 64) && wcscmp(cls, kHostClass) == 0;
+}
+
 bool IsOwnWindow(HWND hwnd) {
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
@@ -554,8 +559,12 @@ void App::UpdateMouseHook() {
     if (settings_.interactive)
         for (auto& h : hosts_)
             if (h->wallpaper && h->state == RunState::Running && h->wallpaper->WantsMouse()) need = true;
-    if (need && !mouseHook_) mouseHook_ = SetWindowsHookExW(WH_MOUSE_LL, MouseHookProc, instance_, 0);
+    if (need && !mouseHook_) {
+        mouseHook_ = SetWindowsHookExW(WH_MOUSE_LL, MouseHookProc, instance_, 0);
+        Log(mouseHook_ ? L"Mouse forwarding on" : L"Mouse hook failed (%lu)", GetLastError());
+    }
     if (!need && mouseHook_) {
+        Log(L"Mouse forwarding off");
         UnhookWindowsHookEx(mouseHook_);
         mouseHook_ = nullptr;
     }
@@ -905,11 +914,20 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 InterlockedExchange(&g_mouseMovePending, 0);
                 GetCursorPos(&pt);  // freshest position
             }
+            // Only forward while the cursor is over the desktop itself (icons or empty desktop),
+            // not over a window, the taskbar or a menu.
             HWND under = WindowFromPoint(pt);
+            HWND root = under ? GetAncestor(under, GA_ROOT) : nullptr;
             wchar_t cls[64] = {};
-            if (under) GetClassNameW(under, cls, 64);
-            bool desktop = wcscmp(cls, L"SysListView32") == 0 || wcscmp(cls, L"SHELLDLL_DefView") == 0 ||
-                           wcscmp(cls, L"WorkerW") == 0 || wcscmp(cls, L"Progman") == 0 || wcscmp(cls, kHostClass) == 0;
+            if (root) GetClassNameW(root, cls, 64);
+            bool desktop = !under || wcscmp(cls, L"Progman") == 0 || wcscmp(cls, L"WorkerW") == 0 ||
+                           IsOwnHost(under);
+            static int logged = 0;
+            if (logged < 3 && wp == WM_MOUSEMOVE) {
+                ++logged;
+                Log(L"Mouse at (%ld,%ld) over %ls (root %ls): %ls", pt.x, pt.y, DescribeWindow(under).c_str(),
+                    DescribeWindow(root).c_str(), desktop ? L"forwarded" : L"ignored");
+            }
             if (desktop) {
                 for (auto& h : hosts_) {
                     if (!h->wallpaper || h->state != RunState::Running || !h->wallpaper->WantsMouse()) continue;

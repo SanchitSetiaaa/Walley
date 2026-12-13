@@ -1482,13 +1482,13 @@ canvas.addEventListener('mousedown', e => {
 });
 
 let hoverActive = false;
-canvas.addEventListener('mousemove', e => {
+let usingWallpaperCursor = false;
+
+// Hovering stirs the fluid: on a desktop the mouse never "drags" the wallpaper.
+function hoverMove (posX, posY) {
     let pointer = pointers[0];
-    let posX = scaleByPixelRatio(e.offsetX);
-    let posY = scaleByPixelRatio(e.offsetY);
     if (!pointer.down) {
         if (!config.HOVER) return;
-        // On a desktop the mouse never "drags" the wallpaper: moving over it stirs the fluid.
         if (!hoverActive) {
             hoverActive = true;
             updatePointerDownData(pointer, -1, posX, posY);
@@ -1502,6 +1502,18 @@ canvas.addEventListener('mousemove', e => {
         pointer.moved = false;
         pointer.deltaX = pointer.deltaY = 0;
     }
+}
+
+canvas.addEventListener('mousemove', e => {
+    if (usingWallpaperCursor) return;  // Walley delivers the cursor itself (below)
+    hoverMove(scaleByPixelRatio(e.offsetX), scaleByPixelRatio(e.offsetY));
+});
+
+// Walley's desktop cursor (physical pixels), delivered even when the page has no focus.
+window.addEventListener('wallpapercursor', e => {
+    usingWallpaperCursor = true;
+    const d = e.detail;
+    if (d.kind === 'move') hoverMove(d.px, d.py);
 });
 
 canvas.addEventListener('mouseleave', () => { hoverActive = false; });

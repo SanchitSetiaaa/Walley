@@ -159,6 +159,14 @@ const wchar_t kBootstrap[] = LR"JS(
       case 'a': for (const cb of audio) { try { cb(m.d); } catch (err) { console.error(err); } } break;
       case 'p': { const l = listener(); if (l.applyUserProperties) try { l.applyUserProperties(m.d); } catch (err) { console.error(err); } break; }
       case 'g': { const l = listener(); if (l.applyGeneralProperties) try { l.applyGeneralProperties(m.d); } catch (err) { console.error(err); } break; }
+      case 'c': {
+        // Desktop cursor from Walley, in physical pixels: [x, y, buttons, kind].
+        const r = window.devicePixelRatio || 1;
+        const [px, py, buttons, kind] = m.d;
+        window.dispatchEvent(new CustomEvent('wallpapercursor',
+          { detail: { x: px / r, y: py / r, px, py, buttons, kind } }));
+        break;
+      }
       case 'z': { const l = listener(); if (l.setPaused) try { l.setPaused(m.d); } catch (err) { console.error(err); } break; }
     }
   });
@@ -286,7 +294,17 @@ public:
         }
         POINT pt{x, y};
         if (kind == COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE) pt = POINT{0, 0};
-        composition_->SendMouseInput(kind, (COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS)buttons_, 0, pt);
+        HRESULT hr = composition_->SendMouseInput(kind, (COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS)buttons_, 0, pt);
+        if (FAILED(hr) && !loggedMouseError_) {
+            loggedMouseError_ = true;
+            Log(L"Web: SendMouseInput failed (0x%08X)", (unsigned)hr);
+        }
+        // Also hand the position to the page directly: a page that never has focus may not get
+        // DOM mouse events from WebView2. Pages can listen for the 'wallpapercursor' event.
+        const char* k = msg == WM_MOUSEMOVE ? "move" : (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN) ? "down" : "up";
+        char buf[96];
+        snprintf(buf, sizeof buf, "{\"t\":\"c\",\"d\":[%d,%d,%u,\"%s\"]}", x, y, buttons_, k);
+        PostJson(buf);
     }
 
     std::wstring Error() const override { return error_; }
@@ -528,6 +546,7 @@ private:
     Surface snapshot_;  // below the page: black at start, the last frame while paused
     int width_ = 0, height_ = 0;
     UINT buttons_ = 0;
+    bool loggedMouseError_ = false;
     Settings settings_;
     std::wstring path_;
     std::string properties_;
