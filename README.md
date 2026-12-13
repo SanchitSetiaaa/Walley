@@ -58,11 +58,11 @@ Every push builds the app on GitHub Actions. Open the **Actions** tab, select th
 
 ### Build it yourself
 
-Requirements: Visual Studio 2022 (Desktop development with C++) and CMake 3.20+.
+Requirements: Visual Studio 2022 or newer (Desktop development with C++) and CMake 3.20+.
 The WebView2 SDK is downloaded from NuGet automatically.
 
 ```bat
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake -S . -B build -A x64
 cmake --build build --config Release
 build\Release\Walley.exe
 ```
