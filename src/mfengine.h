@@ -9,15 +9,16 @@
 #include <mfidl.h>
 #include <mferror.h>
 
+// winbase.h defines GetCurrentTime() as a macro, which clashes with IMFMediaEngine::GetCurrentTime.
+#ifdef GetCurrentTime
+#undef GetCurrentTime
+#endif
+
 #if defined(_MSC_VER) && __has_include(<mfmediaengine.h>)
 #include <mfmediaengine.h>
 #define WALLEY_HAVE_SDK_MEDIAENGINE 1
 #else
 #include <evr.h>
-
-#ifdef GetCurrentTime
-#undef GetCurrentTime
-#endif
 
 enum {
     MF_MEDIA_ENGINE_EVENT_ERROR = 5,
